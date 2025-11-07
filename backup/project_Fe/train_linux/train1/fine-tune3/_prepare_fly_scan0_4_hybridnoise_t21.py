@@ -1,0 +1,456 @@
+# -*- coding: utf-8 -*-
+"""
+Created on Tue Aug  9 13:09:42 2022
+
+@author: 93969
+"""
+
+import argparse
+import glob
+import h5py
+import numpy as np
+from PIL import Image
+from torchvision.transforms import transforms
+from skimage import io
+
+import os
+
+import sys
+# sys.path.append(os.getcwd())
+# from utils import step_scan_gray
+
+import glob
+import matplotlib.pyplot as plt
+import random
+from fly_scan_new import fly_scan_new
+# from fly_scan import fly_scan
+import cv2
+from tqdm import tqdm
+from pystackreg import StackReg
+from create_image_list import create_image_list
+
+'''
+functions
+'''
+def pystack_align(lr_8, lr_2):
+    '''
+    ref, mov
+    '''
+    lr_8_up = cv2.resize(lr_8, (lr_2.shape[1], lr_2.shape[0]), interpolation=cv2.INTER_CUBIC)
+    sr = StackReg(StackReg.TRANSLATION)
+    # sr = StackReg(StackReg.RIGID_BODY)
+    out_aff = sr.register_transform(lr_8_up, lr_2)
+    
+    return out_aff
+    
+def calculate_gray_mean_std(folder_path):
+    # Initialize accumulators
+    num_images = 0
+    mean_acc = 0
+    std_acc = 0
+
+    # Iterate over images in the folder
+    for filename in os.listdir(folder_path):
+        image_path = os.path.join(folder_path, filename)
+        # Load the RGB image
+        # rgb_image = cv2.imread(image_path)
+        # Convert to grayscale
+        gray_image = Image.open(image_path).convert('L')
+        gray_image = NormalizeData(gray_image)
+
+        # Accumulate sum of pixel values for mean calculation
+        mean_acc += np.mean(gray_image)
+        # Accumulate sum of squared differences for std calculation
+        std_acc += np.mean((gray_image - np.mean(gray_image)) ** 2)
+
+        num_images += 1
+
+    # Calculate mean and standard deviation
+    mean = mean_acc / num_images
+    std = np.sqrt(std_acc / num_images)
+
+    return mean, std
+
+def NormalizeData(data):
+    return (data - np.min(data)) / (np.max(data) - np.min(data))
+
+# Check the image pairs in h5 file
+def random_crop(lr, hr, size, scale):
+    lr_left = random.randint(0, lr.shape[1] - size - 1)
+    # lr_left = 0
+    lr_right = lr_left + size
+    lr_top = random.randint(0, lr.shape[0] - size - 1)
+    # lr_top = 0
+    lr_bottom = lr_top + size
+    hr_left = lr_left * scale
+    hr_right = lr_right * scale
+    hr_top = lr_top * scale
+    hr_bottom = lr_bottom * scale
+    lr = lr[lr_top:lr_bottom, lr_left:lr_right]
+    hr = hr[hr_top:hr_bottom, hr_left:hr_right]
+    return lr, hr
+
+def random_crop_list(lr_list, hr, size, scale):
+    lr_list = np.array(lr_list)
+    lr = lr_list[0]
+    lr_left = random.randint(0, lr.shape[1] - size - 1)
+    # lr_left = 0
+    lr_right = lr_left + size
+    lr_top = random.randint(0, lr.shape[0] - size - 1)
+    # lr_top = 0
+    lr_bottom = lr_top + size
+    hr_left = lr_left * scale
+    hr_right = lr_right * scale
+    hr_top = lr_top * scale
+    hr_bottom = lr_bottom * scale
+    lr_list = lr_list[:, lr_top:lr_bottom, lr_left:lr_right]
+    hr = hr[hr_top:hr_bottom, hr_left:hr_right]
+    return lr_list, hr
+
+def add_poisson_noise(image, intensity):
+    # Compute the mean of the input image
+    mean = np.mean(image)
+    noisy_image = np.random.poisson(image * intensity) / intensity
+    noisy_image = noisy_image * mean / np.mean(noisy_image)
+    
+    return noisy_image
+
+def add_poisson_noise_random_intensity(image):
+    # Compute the mean of the input image
+    # mean = np.mean(image)
+    # intensity = random.randint(3500, 5600)
+    intensity = random.randint(700, 1100)
+    # intensity = random.randint(100, 200)
+    # Add Poisson noise to the image
+    noisy_image = np.random.poisson(image * intensity) / intensity
+    
+    # Scale the image to have the same mean as the input image
+    # noisy_image = noisy_image * mean / np.mean(noisy_image)
+    
+    return noisy_image
+
+def add_Gaussian_random_intensity(image):
+    import random
+    sigma = np.round(random.uniform(0.005, 0.015), 4)
+    # sigma = 0.04
+    noise = np.random.normal(0, sigma, image.shape)
+    return noise
+
+def hybrid_noise(image):
+    Xp = add_poisson_noise_random_intensity(image)
+    n_gaussian = add_Gaussian_random_intensity(image)
+    Y = Xp + n_gaussian
+    Y = np.clip(Y, 0, 1)
+    return Y
+
+def crop_images_to_multiples(lr_img, hr_img, up_scale=4, size_multi=16):
+    # Calculate the LR image's new dimensions
+    lr_height, lr_width = lr_img.shape[-2], lr_img.shape[-1]
+    new_lr_height = (lr_height // size_multi) * size_multi
+    new_lr_width = (lr_width // size_multi) * size_multi
+
+    # Calculate the corresponding HR image's new dimensions
+    new_hr_height = new_lr_height * up_scale
+    new_hr_width = new_lr_width * up_scale
+
+    # Crop the LR image
+    cropped_lr_img = lr_img[..., :new_lr_height, :new_lr_width]
+
+    # Crop the HR image
+    cropped_hr_img = hr_img[..., :new_hr_height, :new_hr_width]
+
+    return cropped_lr_img, cropped_hr_img
+
+def create_image_list2(list_path, num):
+    '''
+    path is the list of the folders containing images
+    n is the number of images chose for each folder correspondingly
+    '''
+
+    # path_d1 = r'D:\Research_data\Image'
+    # path_d2 = r'E:\Research_Data\256_ObjectCategories'
+    image_list = []
+    
+    for p, n in zip(list_path, num):
+        temp1 = glob.glob(f'{p}\*')
+        image_list1 = random.choices(temp1, k=np.int32(n))
+        image_list.append(image_list1)
+    
+    # temp2 = glob.glob(f'{path_d2}\*\*.jpg')
+    # image_list2 = random.choices(temp2, k=np.int32(n2))
+    # image_list = image_list1 + image_list2
+    
+    return image_list
+
+def create_image_list_all(list_path):
+    '''
+    path is the list of the folders containing images
+    n is the number of images chose for each folder correspondingly
+    '''
+
+    # path_d1 = r'D:\Research_data\Image'
+    # path_d2 = r'E:\Research_Data\256_ObjectCategories'
+    image_list = []
+    
+    for p in list_path:
+        # temp1 = glob.glob(f'{p}\*')
+        image_list1 = glob.glob(f'{p}\*')
+        image_list.append(image_list1)
+    
+    # temp2 = glob.glob(f'{path_d2}\*\*.jpg')
+    # image_list2 = random.choices(temp2, k=np.int32(n2))
+    # image_list = image_list1 + image_list2
+    
+    image_list = [n for x in image_list for n in x]
+    
+    
+    return image_list
+
+def determin_random_num(image, patch_size=64, stride=32):
+    a0 = (image.shape[0] - patch_size) // stride + 2
+    a1 = (image.shape[1] - patch_size) // stride + 2
+    
+    res = a0*a1
+    if res > 40:
+        res = 10
+    # print(image.shape[0], patch_size, stride)
+    
+    return res
+
+def random_horizontal_flip_list(lr_list, hr):
+    if random.random() < 0.5:
+        lr_list = lr_list[:, :, ::-1].copy()
+        hr = hr[:, ::-1].copy()
+    return lr_list, hr
+
+
+def random_vertical_flip_list(lr_list, hr):
+    if random.random() < 0.5:
+        lr_list = lr_list[:, ::-1, :].copy()
+        hr = hr[::-1, :].copy()
+    return lr_list, hr
+
+
+def random_rotate_90_list(lr_list, hr):
+    lr_list_output = []
+    if random.random() < 0.5:
+        for i, lr in enumerate(lr_list):
+            lr_ = np.rot90(lr, k=-1).copy()
+            lr_list_output.append(lr_)
+        hr = np.rot90(hr, k=-1).copy()
+        
+        return np.array(lr_list_output), hr
+    else:
+        return lr_list, hr
+    
+# image = io.imread(r'E:/Research_Data/xrf_data/membrane-highsnr2/membrane-highsnr_0011.tiff')
+
+    
+if __name__=='__main__':
+
+    parser = argparse.ArgumentParser()
+    # parser.add_argument('--image-path1', type=str, default=r'D:\Research_data\Image')
+    # parser.add_argument('--image-path2', type=str, default=r'E:\Research_Data\256_ObjectCategories')
+    parser.add_argument('--eval-path', type=str, default=r'/home/karen/xiaoyinzheng/XANES_SR/project_Fe/Data/eval_3')
+    parser.add_argument('--output_path', type=str, default=r'train_consis_ft3_consis2_1000.h5')
+    parser.add_argument('--output-path-eval', type=str, default=r'eval_consis_ft3.h5')
+    parser.add_argument('--check-flag', type=int, default=0)
+    # parser.add_argument('--step-size', type=int, default=4)
+    # parser.add_argument('--probe-path', type=str, default=r'/home/karen/xiaoyinzheng/XANES_SR/project_Fe/Data/recon_prb_2x_crop_norm_left90.tif')
+    # parser.add_argument('--num-prb', type=int, default=1)
+    parser.add_argument('--random-num', type=int, default=1)
+    parser.add_argument('--scale', type=int, default=4)
+    parser.add_argument('--num-probe', type=int, default=72)
+    parser.add_argument('--patch_size', type=int, default=64)
+    parser.add_argument('--num_consis_prb', type=int, default=3)
+    parser.add_argument('--num_iter', type=int, default=1000)
+    args = parser.parse_args()
+    
+    
+
+    prbs_int = io.imread(r'/home/karen/xiaoyinzheng/XANES_SR/project_Fe/Data/recon_prb_2x_crop_norm_left90_32x32.tif')
+    for p in prbs_int:
+        i = 0
+        p = p / np.sum(p)
+        prbs_int[i] = p
+        i+=1
+    # prb_int = prb_int / np.sum(prb_int)
+    
+
+    
+    # path_list = [r'/home/karen/xiaoyinzheng/XANES_SR/project_Fe/Data/eval_1image_processed']
+    
+    # path_list = [
+    #             r'E:\Research_Data\XANES_XRFdataset\finetune\data\eval_3images']
+    
+    # image_list = create_image_list_all(path_list)
+    # print(image_list)
+    image_list = [r'/home/karen/xiaoyinzheng/XANES_SR/project_Fe/Data/eval_1image_raw/obj_pha_crop_aligned_rot_crop_0049.tiff']
+    
+    
+    h5_file = h5py.File(args.output_path, 'w')
+    lr_group = h5_file.create_group('lr')
+    hr_group = h5_file.create_group('hr')
+    
+    patch_idx = 0
+    test = 0
+    
+    '''
+    loop for each image
+    '''
+    
+    pha_count = 0
+    for i, image_path in enumerate(image_list):
+    # for i, image_path in enumerate(image_list):
+        # break
+        # image_path = r'D:\\Research_data\\Image\\84.png'
+        hr_ref = io.imread(image_path)
+        hr_ref = np.array(hr_ref)
+        hr_ref = NormalizeData(hr_ref)
+        
+        '''
+        loop for probe
+        '''
+        for k in tqdm(range(args.num_iter)):
+            
+            random_k = np.random.choice(77, args.num_consis_prb)
+            
+            lr_list = []
+            
+            for j in random_k:
+                prb_int = prbs_int[j]
+                hr, lr = fly_scan_new(hr_ref, prb_int, args.scale)
+                lr = NormalizeData(lr)
+                lr = hybrid_noise(lr)
+                lr_list.append(lr)
+            
+            lr_list = np.array(lr_list)
+            
+            # data Aug
+            LR_list, HR = random_crop_list(lr_list, hr, args.patch_size, args.scale)
+            
+            LR_list, HR = random_horizontal_flip_list(LR_list, HR)
+            LR_list, HR = random_vertical_flip_list(LR_list, HR)
+            LR_list, HR = random_rotate_90_list(LR_list, HR)
+                
+                
+                
+            if test:
+                
+                for m in range(len(lr_list)):
+                    plt.figure()
+                    plt.imshow(lr_list[m])
+                    plt.axis('off')
+    
+                for m in range(len(LR_list)):
+                    plt.figure()
+                    plt.imshow(LR_list[m])
+                    plt.axis('off')
+                
+                plt.figure()
+                plt.imshow(lr_2)
+                plt.axis('off')
+                 
+                plt.figure()
+                plt.imshow(lr_8)
+                plt.axis('off')
+                
+                plt.figure()
+                plt.imshow(hr_ref)
+                plt.axis('off')
+                
+                plt.figure()
+                plt.imshow(HR)
+                plt.axis('off')
+                
+            # crop the hr and lr into desired size
+            '''
+            loop for random crop
+            '''
+    
+            lr_2_ = np.expand_dims(HR, 2)
+            lr_8_ = np.array(LR_list)
+            # lr_8_ = NormalizeData(lr_8_)
+            lr_8_ = np.expand_dims(lr_8_, 3)
+        
+            lr_group.create_dataset(str(patch_idx), data=lr_8_)
+            hr_group.create_dataset(str(patch_idx), data=lr_2_)
+            if 'pha' in image_path:
+                
+                pha_count += 1
+            patch_idx += 1
+                # tqdm.set_postfix({"Patch Index": patch_idx}, refresh=True)
+                
+                
+    
+    h5_file.close()
+    
+    # eval
+    
+    image_list = sorted(glob.glob(f'{args.eval_path}/*'))
+    h5_file = h5py.File(args.output_path_eval, 'w')
+    lr_group = h5_file.create_group('lr')
+    hr_group = h5_file.create_group('hr')
+    patch_idx = 0
+    
+    for i, image_path in enumerate(tqdm(image_list)):
+
+        hr = io.imread(image_path)
+        hr = np.array(hr)
+        '''
+        loop for num probe
+        '''
+        for k in range(args.num_probe):
+            random_k = random.randint(12, 76)
+            prb_int = prbs_int[random_k]
+            lr_2, lr_8 = fly_scan_new(hr, prb_int, args.scale)
+    
+            lr_8, lr_2 = crop_images_to_multiples(lr_8, lr_2)
+            # break
+            lr_2_ = lr_2.copy()
+            lr_8_ = lr_8.copy()
+            
+            lr_2_ = NormalizeData(lr_2_)
+            lr_2_ = np.expand_dims(lr_2_, 2)
+            
+            lr_8_ = np.array(lr_8_)
+            lr_8_ = NormalizeData(lr_8_)
+            lr_8_ = hybrid_noise(lr_8_)
+            # lr_8_ = add_poisson_noise_random_intensity(lr_8_)
+            lr_8_ = np.expand_dims(lr_8_, 2)
+                
+            lr_group.create_dataset(str(patch_idx), data=lr_8_)
+            hr_group.create_dataset(str(patch_idx), data=lr_2_)
+            
+            patch_idx+=1
+        # if patch_idx > 50:
+        #     break
+        # print(i, patch_idx, lr_2_.shape, lr_8_.shape)
+        
+    h5_file.close()
+    
+    
+    
+    if args.check_flag:
+        import h5py
+        h5_fn = r'E:/Research_Data/XANES_XRFdataset_with_realdata2/t10_consis/train_consis_2_1000.h5'
+        f = h5py.File(h5_fn, 'r')
+        idx = np.random.choice(len(f['hr']), 1)[0]
+        # idx_list = [1,2,3] #350
+        # idx = 10
+
+        hr = np.array(f['hr'][str(idx)])
+        lr = np.array(f['lr'][str(idx)])
+        plt.figure()
+        # plt.subplot(121)
+        plt.imshow(hr)
+        plt.title('hr')
+        plt.axis('off')
+        # plt.subplot(122)
+        for lr_ in lr:
+            plt.figure()
+            plt.imshow(lr_)
+            plt.title('lr')
+            plt.axis('off')
+        print(len(f['hr']))
+        f.close()
