@@ -1,0 +1,11 @@
+# Ignore Python cache
+__pycache__/
+*.pyc
+
+# Ignore large files
+*.pth
+*.h5
+backup/
+
+# Ignore system files
+.DS_Store
