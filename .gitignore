@@ -5,6 +5,8 @@ __pycache__/
 # Ignore large files
 *.pth
 *.h5
+*.tif
+*.tiff
 backup/
 
 # Ignore system files
