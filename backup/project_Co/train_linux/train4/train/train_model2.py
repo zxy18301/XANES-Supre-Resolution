@@ -9,7 +9,7 @@ import os
 import argparse
 import os
 # os.chdir(r'R:\Research_Data\Linux_new\Linux_new\XANES_SR\project_Co\train\train3\train3')
-os.chdir(r'/home/karen/xiaoyinzheng/XANES_SR/project_Co/train_linux/train4/train/')
+os.chdir(r'/home/karen/xiaoyinzheng/XANES_SR/backup/project_Co/train_linux/train4/train/')
 # option needs to be changed !!!
 import copy
 import numpy as np
@@ -46,7 +46,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--train-file', type=str, default=r'train_consis_2.h5')
     parser.add_argument('--eval-file', type=str, default=r'eval_consis_2.h5')
-    parser.add_argument('--outputs-dir', type=str, default=r'/home/karen/xiaoyinzheng/XANES_SR/project_Co/train_linux/train4/train/result')
+    parser.add_argument('--outputs-dir', type=str, default=r'/home/karen/xiaoyinzheng/XANES_SR/backup/project_Co/train_linux/train4/train/')
     # parser.add_argument('--weights-file', type=str, default=r'D:/Research_data/RCAN_HXN/RCAN_official/Natural_2_8_pystack_align_submean/outputs_scale_2_8_submean_vgg_8_mse_pystackalign_l1/x4/x4/best.pth')
     # parser.add_argument('--weights-file', type=str, default=r'E:/Research_Data/XANES_XRFdataset_with_realdata/checkpoint_epoch_77.pth')
     # parser.add_argument('--weights-file', type=str, default=r'D:/Research_data/RCAN_HXN/Natural_images_norm_scale2_8/outputs_scale_2/x4/x4/best.pth')
@@ -228,7 +228,7 @@ if __name__ == '__main__':
 
         print('eval psnr: {:.2f}'.format(epoch_psnr.avg))
         log_psnr.append(epoch_psnr.avg)
-        io.imsave(rf'/home/karen/xiaoyinzheng/XANES_SR/project_Co/train_linux/train4/train/result/preds/{str(epoch).zfill(2)}_preds_psnr{epoch_psnr.avg:.2f}.tiff', np.float32(preds))
+        io.imsave(rf'./result/preds/{str(epoch).zfill(2)}_preds_psnr{epoch_psnr.avg:.2f}.tiff', np.float32(preds))
         # writer.add_scalar('PSNR/eval', epoch_psnr.avg, epoch)
         # plt.figure()
         # plt.imshow(preds)
